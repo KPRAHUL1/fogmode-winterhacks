@@ -109,6 +109,12 @@ Resources:
             TableName: !Ref FogModeAlertsTable
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt FogModeAlertsTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Subscribe
+                - sns:ListSubscriptionsByTopic
+              Resource: !Ref FogModeAlertsTopic
       Events:
         ApiProxy:
           Type: HttpApi

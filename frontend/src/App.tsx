@@ -5,6 +5,8 @@ import {
   ArrowRight,
   BellRing,
   CloudFog,
+  CloudSun,
+  Database,
   Plus,
   Radio,
   RefreshCw,
@@ -15,20 +17,26 @@ import {
 import {
   createTrip,
   fetchAlerts,
+  fetchAwsInspector,
   fetchNetwork,
   fetchTrips,
   loadScenario,
   simulateTrip,
+  subscribeSnsEmail,
+  syncLiveWeather,
   triggerMonitorSweep,
 } from './api';
+import { CorridorMap } from './components/CorridorMap';
 import type {
   AlertRecord,
+  AwsInspectorSnapshot,
   DemoScenario,
   MobilityProfile,
   RiskLevel,
   StationInfo,
   TrainServiceInfo,
   TripRecord,
+  WeatherInfo,
 } from './types';
 
 function formatClock(totalMin: number): string {
@@ -60,6 +68,9 @@ export default function App() {
   const [trips, setTrips] = useState<TripRecord[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<string>('');
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
+  const [inspector, setInspector] = useState<AwsInspectorSnapshot | null>(null);
+  const [liveWeather, setLiveWeather] = useState<WeatherInfo | null>(null);
+  const [subEmail, setSubEmail] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [sweepBanner, setSweepBanner] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -107,16 +118,18 @@ export default function App() {
   const refreshAll = useCallback(
     async (preferTripId?: string) => {
       try {
-        const [net, tripRes, alertRes] = await Promise.all([
+        const [net, tripRes, alertRes, inspRes] = await Promise.all([
           fetchNetwork(),
           fetchTrips(),
           fetchAlerts(),
+          fetchAwsInspector(),
         ]);
         setStations(net.stations);
         setTrains(net.trains);
         setScenarios(net.scenarios);
         setTrips(tripRes.trips);
         setAlerts(alertRes.alerts);
+        setInspector(inspRes);
 
         const targetId = preferTripId || selectedTripId || tripRes.trips[0]?.trip_id || '';
         setSelectedTripId(targetId);
@@ -190,8 +203,9 @@ export default function App() {
         reset_cooldown: Boolean(overrides?.resetCooldown),
       });
       setTrips((prev) => prev.map((t) => (t.trip_id === res.trip.trip_id ? res.trip : t)));
-      const alertRes = await fetchAlerts();
+      const [alertRes, inspRes] = await Promise.all([fetchAlerts(), fetchAwsInspector()]);
       setAlerts(alertRes.alerts);
+      setInspector(inspRes);
       setSweepBanner(
         res.sns_dispatched
           ? `SNS Alert Published: ${res.trip.latest_evaluation.risk_level}`
@@ -214,6 +228,40 @@ export default function App() {
       await refreshAll(selectedTrip?.trip_id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Sweep failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncLiveWeather = async () => {
+    if (!selectedTrip) return;
+    setBusy(true);
+    try {
+      const res = await syncLiveWeather(selectedTrip.trip_id);
+      setLiveWeather(res.weather);
+      setFogSeverity(res.weather.fog_severity);
+      setSweepBanner(
+        `Weather Sync (${res.weather.source}): ${res.weather.station_name} is ${res.weather.temperature_c}°C, visibility ${res.weather.visibility_m}m (${res.weather.condition_label}).`,
+      );
+      await refreshAll(res.trip.trip_id);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Weather sync failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubscribeEmail = async () => {
+    if (!subEmail.trim()) return;
+    setBusy(true);
+    try {
+      const res = await subscribeSnsEmail(subEmail.trim());
+      setSubEmail('');
+      setSweepBanner(`SNS Subscription (${res.subscription.status}): ${res.subscription.email}`);
+      const inspRes = await fetchAwsInspector();
+      setInspector(inspRes);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'SNS subscription failed');
     } finally {
       setBusy(false);
     }
@@ -314,6 +362,10 @@ export default function App() {
             <RefreshCw size={15} />
             Run EventBridge Sweep
           </button>
+          <button className="btn" onClick={handleSyncLiveWeather} disabled={busy || !selectedTrip}>
+            <CloudSun size={15} />
+            Sync Live Fog Weather
+          </button>
           <button className="btn btn-primary" onClick={() => setShowCreateModal(true)}>
             <Plus size={15} />
             New Trip
@@ -408,6 +460,35 @@ export default function App() {
                   <span className={`badge risk-${evalData.risk_level}`}>{evalData.risk_level}</span>
                 </div>
               </div>
+
+              <CorridorMap
+                origin={selectedTrip.origin}
+                junction={selectedTrip.junction}
+                destination={selectedTrip.destination}
+                leg1Train={selectedTrip.leg1.train_number}
+                leg2Train={selectedTrip.leg2.train_number}
+                fogSeverity={evalData.leg1_estimate.fog_severity}
+                stalenessLabel={evalData.leg1_estimate.staleness_label}
+                riskLevel={evalData.risk_level}
+                topFallback={fallbacks[0] || null}
+              />
+
+              {liveWeather && liveWeather.station_code === selectedTrip.junction && (
+                <div
+                  className="muted-xs"
+                  style={{
+                    marginBottom: 12,
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                  }}
+                >
+                  Live Junction Weather ({liveWeather.source}): <strong>{liveWeather.station_name}</strong> ·{' '}
+                  {liveWeather.temperature_c}°C · Visibility {liveWeather.visibility_m}m ·{' '}
+                  <strong>{liveWeather.condition_label}</strong>
+                </div>
+              )}
 
               <div className="kpi-grid">
                 <div className="kpi-box">
@@ -654,6 +735,8 @@ export default function App() {
                   <span>+{leg1Delay} min</span>
                 </div>
                 <input
+                  id="sim-leg1-delay"
+                  name="sim-leg1-delay"
                   type="range"
                   min={0}
                   max={120}
@@ -668,6 +751,8 @@ export default function App() {
                   <span>{leg1Stale} min</span>
                 </div>
                 <input
+                  id="sim-leg1-stale"
+                  name="sim-leg1-stale"
                   type="range"
                   min={0}
                   max={90}
@@ -682,6 +767,8 @@ export default function App() {
                   <span>{Math.round(fogSeverity * 100)}%</span>
                 </div>
                 <input
+                  id="sim-fog-severity"
+                  name="sim-fog-severity"
                   type="range"
                   min={0}
                   max={100}
@@ -696,6 +783,8 @@ export default function App() {
                   <span>+{leg2Delay} min</span>
                 </div>
                 <input
+                  id="sim-leg2-delay"
+                  name="sim-leg2-delay"
                   type="range"
                   min={0}
                   max={60}
@@ -709,7 +798,12 @@ export default function App() {
                   <div className="control-label">
                     <span>Signal Quality</span>
                   </div>
-                  <select value={leg1Signal} onChange={(e) => setLeg1Signal(e.target.value)}>
+                  <select
+                    id="sim-signal-quality"
+                    name="sim-signal-quality"
+                    value={leg1Signal}
+                    onChange={(e) => setLeg1Signal(e.target.value)}
+                  >
                     <option value="good">Good (Live GPS)</option>
                     <option value="degraded">Degraded</option>
                     <option value="patchy">Patchy</option>
@@ -721,7 +815,12 @@ export default function App() {
                   <div className="control-label">
                     <span>Mobility Profile</span>
                   </div>
-                  <select value={mobility} onChange={(e) => setMobility(e.target.value as MobilityProfile)}>
+                  <select
+                    id="sim-mobility-profile"
+                    name="sim-mobility-profile"
+                    value={mobility}
+                    onChange={(e) => setMobility(e.target.value as MobilityProfile)}
+                  >
                     <option value="standard">Standard</option>
                     <option value="heavy_luggage">Heavy Luggage</option>
                     <option value="elderly_assisted">Elderly / Assisted</option>
@@ -735,6 +834,8 @@ export default function App() {
                     <span>Leg 1 Arrival PF</span>
                   </div>
                   <input
+                    id="sim-arr-platform"
+                    name="sim-arr-platform"
                     type="text"
                     value={arrPlatform}
                     onChange={(e) => setArrPlatform(e.target.value)}
@@ -745,6 +846,8 @@ export default function App() {
                     <span>Leg 2 Departure PF</span>
                   </div>
                   <input
+                    id="sim-dep-platform"
+                    name="sim-dep-platform"
                     type="text"
                     value={depPlatform}
                     onChange={(e) => setDepPlatform(e.target.value)}
@@ -803,6 +906,20 @@ export default function App() {
                 <div className="muted-xs">{evalData.alert_decision.reason}</div>
               </div>
 
+              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                <input
+                  id="sns-subscribe-email"
+                  name="sns-subscribe-email"
+                  type="email"
+                  placeholder="Subscribe email to SNS alerts..."
+                  value={subEmail}
+                  onChange={(e) => setSubEmail(e.target.value)}
+                />
+                <button className="btn" onClick={handleSubscribeEmail} disabled={busy || !subEmail.trim()}>
+                  Subscribe
+                </button>
+              </div>
+
               <div className="alert-feed">
                 {alerts.length === 0 ? (
                   <div className="muted-xs">No SNS alerts published yet.</div>
@@ -829,6 +946,40 @@ export default function App() {
                 )}
               </div>
             </section>
+
+            {/* Live AWS Pipeline Inspector */}
+            {inspector && (
+              <section className="card">
+                <div className="card-header">
+                  <h3 className="card-title">
+                    <Database size={17} color="#38bdf8" />
+                    AWS Serverless Pipeline Inspector
+                  </h3>
+                  <span className="aws-pill">{inspector.storage_backend}</span>
+                </div>
+                <div className="two-col" style={{ marginBottom: 10 }}>
+                  <div className="kpi-box">
+                    <div className="kpi-label">DynamoDB Records</div>
+                    <div className="muted-xs">
+                      Trips: <strong>{inspector.tables.FogModeTrips}</strong> · Telemetry:{' '}
+                      <strong>{inspector.tables.FogModeTelemetry}</strong> · Alerts:{' '}
+                      <strong>{inspector.tables.FogModeAlerts}</strong>
+                    </div>
+                  </div>
+                  <div className="kpi-box">
+                    <div className="kpi-label">EventBridge &amp; Strands</div>
+                    <div className="muted-xs">
+                      Rule: <strong>{inspector.eventbridge.schedule_expression}</strong> · Strands SDK:{' '}
+                      <strong>{inspector.strands.sdk_installed ? 'Active' : 'Fallback'}</strong>
+                    </div>
+                  </div>
+                </div>
+                <div className="muted-xs">
+                  SNS Topic: <code>{inspector.sns.topic_arn}</code> · Subscribers:{' '}
+                  <strong>{inspector.sns.subscribers.length}</strong>
+                </div>
+              </section>
+            )}
           </div>
         </div>
       )}
@@ -849,6 +1000,8 @@ export default function App() {
                 <span>Passenger Name</span>
               </div>
               <input
+                id="new-passenger-name"
+                name="new-passenger-name"
                 type="text"
                 value={newPassenger}
                 onChange={(e) => setNewPassenger(e.target.value)}
@@ -859,7 +1012,12 @@ export default function App() {
               <div className="control-label">
                 <span>Leg 1 Train (Origin → Transfer Junction)</span>
               </div>
-              <select value={newLeg1Train} onChange={(e) => setNewLeg1Train(e.target.value)}>
+              <select
+                id="new-leg1-train"
+                name="new-leg1-train"
+                value={newLeg1Train}
+                onChange={(e) => setNewLeg1Train(e.target.value)}
+              >
                 {trains
                   .filter((t) => ['NDLS', 'ASR'].includes(t.origin))
                   .map((t) => (
@@ -874,7 +1032,12 @@ export default function App() {
               <div className="control-label">
                 <span>Leg 2 Connecting Train (Junction → Destination)</span>
               </div>
-              <select value={newLeg2Train} onChange={(e) => setNewLeg2Train(e.target.value)}>
+              <select
+                id="new-leg2-train"
+                name="new-leg2-train"
+                value={newLeg2Train}
+                onChange={(e) => setNewLeg2Train(e.target.value)}
+              >
                 {compatibleLeg2Trains.map((t) => (
                   <option key={t.train_number} value={t.train_number}>
                     {t.train_number} · {t.train_name} ({t.origin} → {t.destination}, {formatClock(t.scheduled_dep_min)})
@@ -888,6 +1051,8 @@ export default function App() {
                 <span>Mobility / Luggage Transfer Profile</span>
               </div>
               <select
+                id="new-mobility-profile"
+                name="new-mobility-profile"
                 value={newMobility}
                 onChange={(e) => setNewMobility(e.target.value as MobilityProfile)}
               >

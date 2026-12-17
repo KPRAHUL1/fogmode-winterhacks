@@ -154,6 +154,48 @@ class LocalJsonRepository:
             "message_id": f"local-msg-{uuid.uuid4().hex[:8]}",
         }
 
+    def subscribe_email(self, email: str) -> dict[str, Any]:
+        data = self._read_raw()
+        subs = data.setdefault("subscribers", [])
+        clean = email.strip().lower()
+        existing = next((s for s in subs if s["email"] == clean), None)
+        if existing:
+            return existing
+        record = {
+            "email": clean,
+            "protocol": "email",
+            "status": "LOCAL_SIMULATED_SUBSCRIBED",
+            "subscription_arn": f"arn:aws:sns:ap-south-1:local:FogModeAlertsTopic:{uuid.uuid4().hex[:8]}",
+            "created_at": _utc_now_iso(),
+        }
+        subs.append(record)
+        self._write_raw(data)
+        return record
+
+    def list_subscribers(self) -> list[dict[str, Any]]:
+        data = self._read_raw()
+        return data.get("subscribers", [])
+
+    def get_inspector_snapshot(self) -> dict[str, Any]:
+        data = self._read_raw()
+        return {
+            "storage_backend": "local_dynamodb_simulator",
+            "tables": {
+                "FogModeTrips": len(data.get("trips", {})),
+                "FogModeTelemetry": len(data.get("telemetry", {})),
+                "FogModeAlerts": len(data.get("alerts", [])),
+            },
+            "sns": {
+                "topic_arn": os.getenv("ALERTS_TOPIC_ARN", "arn:aws:sns:ap-south-1:local:FogModeAlertsTopic"),
+                "subscribers": data.get("subscribers", []),
+            },
+            "eventbridge": {
+                "rule_name": "FogModeScheduledRiskEvaluation",
+                "schedule_expression": "rate(5 minutes)",
+                "recent_ticks": data.get("eventbridge_ticks", [])[:6],
+            },
+        }
+
 
 class DynamoRepository:
     """Production AWS DynamoDB + Amazon SNS persistence."""
@@ -265,6 +307,51 @@ class DynamoRepository:
             "topic_arn": self.topic_arn,
             "message_id": resp.get("MessageId"),
             "subject": subject,
+        }
+
+    def subscribe_email(self, email: str) -> dict[str, Any]:
+        clean = email.strip().lower()
+        if not self.topic_arn:
+            return {"email": clean, "status": "sns_unconfigured"}
+        resp = self.sns.subscribe(TopicArn=self.topic_arn, Protocol="email", Endpoint=clean)
+        return {
+            "email": clean,
+            "protocol": "email",
+            "status": "PENDING_CONFIRMATION",
+            "subscription_arn": resp.get("SubscriptionArn", "pending confirmation"),
+        }
+
+    def list_subscribers(self) -> list[dict[str, Any]]:
+        if not self.topic_arn:
+            return []
+        resp = self.sns.list_subscriptions_by_topic(TopicArn=self.topic_arn)
+        return [
+            {
+                "email": s.get("Endpoint"),
+                "protocol": s.get("Protocol"),
+                "status": "CONFIRMED" if str(s.get("SubscriptionArn", "")).startswith("arn:") else "PENDING_CONFIRMATION",
+                "subscription_arn": s.get("SubscriptionArn"),
+            }
+            for s in resp.get("Subscriptions", [])
+        ]
+
+    def get_inspector_snapshot(self) -> dict[str, Any]:
+        return {
+            "storage_backend": "dynamodb",
+            "tables": {
+                "FogModeTrips": len(self.list_trips()),
+                "FogModeTelemetry": "live-dynamodb",
+                "FogModeAlerts": len(self.list_alerts(limit=100)),
+            },
+            "sns": {
+                "topic_arn": self.topic_arn,
+                "subscribers": self.list_subscribers(),
+            },
+            "eventbridge": {
+                "rule_name": "FogModeScheduledRiskEvaluation",
+                "schedule_expression": "rate(5 minutes)",
+                "recent_ticks": [],
+            },
         }
 
 

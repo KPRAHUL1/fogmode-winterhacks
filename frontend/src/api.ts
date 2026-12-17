@@ -1,11 +1,13 @@
 import type {
   AlertRecord,
+  AwsInspectorSnapshot,
   DemoScenario,
   LegTelemetry,
   MobilityProfile,
   StationInfo,
   TrainServiceInfo,
   TripRecord,
+  WeatherInfo,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -102,4 +104,28 @@ export function triggerMonitorSweep() {
     method: 'POST',
     body: JSON.stringify({}),
   });
+}
+
+export function syncLiveWeather(tripId: string) {
+  return request<{ weather: WeatherInfo; trip: TripRecord; sns_dispatched: boolean }>(
+    '/api/weather/sync',
+    {
+      method: 'POST',
+      body: JSON.stringify({ trip_id: tripId }),
+    },
+  );
+}
+
+export function subscribeSnsEmail(email: string) {
+  return request<{ subscription: { email: string; status: string; subscription_arn: string } }>(
+    '/api/alerts/subscribe',
+    {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    },
+  );
+}
+
+export function fetchAwsInspector() {
+  return request<AwsInspectorSnapshot>('/api/aws/inspector');
 }

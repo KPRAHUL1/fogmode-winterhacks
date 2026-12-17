@@ -8,6 +8,8 @@ import uuid
 from typing import Any
 
 from src.data.indian_winter_network import DEMO_SCENARIOS, STATIONS, TRAIN_SERVICES
+from src.engine.advisory_agent import STRANDS_AVAILABLE
+from src.engine.weather_feed import fetch_station_fog_weather
 from src.handlers.monitor_handler import evaluate_and_persist_trip, run_monitor_sweep
 from src.storage.repository import get_repository
 
@@ -200,6 +202,45 @@ def handle_request(method: str, path: str, body: dict[str, Any], query: dict[str
     if clean_path == "/api/alerts" and method_upper == "GET":
         trip_id = query.get("trip_id")
         return _response(200, {"alerts": active_repo.list_alerts(trip_id=trip_id)})
+
+    if clean_path == "/api/alerts/subscribe" and method_upper == "POST":
+        email = str(body.get("email", "")).strip()
+        if "@" not in email or "." not in email:
+            return _response(400, {"error": "Valid email address is required."})
+        sub = active_repo.subscribe_email(email)
+        return _response(200, {"subscription": sub})
+
+    if clean_path.startswith("/api/weather/") and method_upper == "GET":
+        station_code = clean_path.split("/")[-1]
+        weather = fetch_station_fog_weather(station_code)
+        return _response(200, {"weather": weather})
+
+    if clean_path == "/api/weather/sync" and method_upper == "POST":
+        trip_id = str(body.get("trip_id", "")).strip()
+        trip = active_repo.get_trip(trip_id) if trip_id else None
+        if not trip:
+            return _response(404, {"error": f"Trip '{trip_id}' not found."})
+        weather = fetch_station_fog_weather(trip["junction"])
+        leg1_num = trip["leg1"]["train_number"]
+        existing_tel = active_repo.get_telemetry(leg1_num) or {
+            "reported_delay_min": 20,
+            "minutes_since_update": 15,
+            "signal_quality": "patchy",
+            "last_station": trip["origin"],
+        }
+        updated_tel = {**existing_tel, "fog_severity": weather["fog_severity"]}
+        active_repo.upsert_telemetry(leg1_num, updated_tel)
+        outcome = evaluate_and_persist_trip(active_repo, trip, force_sns_on_notify=True)
+        return _response(200, {"weather": weather, "trip": outcome["trip"], "sns_dispatched": outcome["sns_dispatched"]})
+
+    if clean_path == "/api/aws/inspector" and method_upper == "GET":
+        snapshot = active_repo.get_inspector_snapshot()
+        snapshot["strands"] = {
+            "sdk_installed": STRANDS_AVAILABLE,
+            "tool_name": "summarize_station_transfer",
+            "mode": "strands-agents-bedrock" if os.getenv("ENABLE_STRANDS_LLM", "false").lower() == "true" else "strands-agents-hybrid",
+        }
+        return _response(200, snapshot)
 
     if clean_path == "/api/monitor/tick" and method_upper == "POST":
         summary = run_monitor_sweep(active_repo, source="manual.eventbridge.tick")

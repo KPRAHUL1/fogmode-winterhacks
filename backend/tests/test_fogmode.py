@@ -175,3 +175,49 @@ def test_api_handler_and_eventbridge_sweep_end_to_end(tmp_path: Path) -> None:
     assert sweep["trips_evaluated"] == 1
     alerts = repo.list_alerts(trip_id=trip_id)
     assert len(alerts) >= 1
+
+
+def test_sns_subscribe_inspector_and_weather_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.handlers import api_handler
+
+    repo = LocalJsonRepository(state_path=str(tmp_path / "state.json"))
+    trips = json.loads(handle_request("GET", "/api/trips", {}, {}, repo=repo)["body"])["trips"]
+    trip_id = trips[0]["trip_id"]
+
+    # Mock live weather response so tests never depend on external network
+    monkeypatch.setattr(
+        api_handler,
+        "fetch_station_fog_weather",
+        lambda code, timeout_sec=3.0: {
+            "station_code": code,
+            "station_name": "Kanpur Central",
+            "source": "open-meteo-live",
+            "temperature_c": 7.5,
+            "visibility_m": 180,
+            "weather_code": 45,
+            "cloud_cover_pct": 92,
+            "fog_severity": 0.94,
+            "condition_label": "Dense Fog",
+            "fetched_at": "2026-12-17T06:00:00+00:00",
+        },
+    )
+
+    sync_res = handle_request("POST", "/api/weather/sync", {"trip_id": trip_id}, {}, repo=repo)
+    assert sync_res["statusCode"] == 200
+    sync_body = json.loads(sync_res["body"])
+    assert sync_body["weather"]["fog_severity"] == 0.94
+    assert sync_body["trip"]["latest_telemetry"]["leg1"]["fog_severity"] == 0.94
+
+    bad_sub = handle_request("POST", "/api/alerts/subscribe", {"email": "invalid"}, {}, repo=repo)
+    assert bad_sub["statusCode"] == 400
+
+    sub_res = handle_request("POST", "/api/alerts/subscribe", {"email": "rahul@example.com"}, {}, repo=repo)
+    assert sub_res["statusCode"] == 200
+    assert json.loads(sub_res["body"])["subscription"]["email"] == "rahul@example.com"
+
+    insp_res = handle_request("GET", "/api/aws/inspector", {}, {}, repo=repo)
+    assert insp_res["statusCode"] == 200
+    insp_body = json.loads(insp_res["body"])
+    assert insp_body["tables"]["FogModeTrips"] == 1
+    assert len(insp_body["sns"]["subscribers"]) == 1
+    assert "strands" in insp_body

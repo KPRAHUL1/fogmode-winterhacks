@@ -163,3 +163,40 @@ export interface AlertRecord {
   expected_margin_min: number;
   created_at: string;
 }
+
+export interface WeatherInfo {
+  station_code: string;
+  station_name: string;
+  source: string;
+  temperature_c: number;
+  visibility_m: number;
+  weather_code: number;
+  cloud_cover_pct: number;
+  fog_severity: number;
+  condition_label: string;
+  fetched_at: string;
+}
+
+export interface AwsInspectorSnapshot {
+  storage_backend: string;
+  tables: Record<string, number | string>;
+  sns: {
+    topic_arn: string;
+    subscribers: Array<{ email?: string; status?: string; subscription_arn?: string }>;
+  };
+  eventbridge: {
+    rule_name: string;
+    schedule_expression: string;
+    recent_ticks: Array<{
+      timestamp: string;
+      source: string;
+      trips_evaluated: number;
+      alerts_sent: number;
+    }>;
+  };
+  strands: {
+    sdk_installed: boolean;
+    tool_name: string;
+    mode: string;
+  };
+}
