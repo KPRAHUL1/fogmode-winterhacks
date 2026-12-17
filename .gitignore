@@ -1,0 +1,23 @@
+# Python & AWS SAM
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.aws-sam/
+samconfig.toml
+*.local.json
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+.env
+.env.local
+*.log
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
