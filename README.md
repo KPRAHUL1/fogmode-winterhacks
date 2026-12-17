@@ -37,3 +37,29 @@ FogMode monitors multi-leg train journeys and decides **when** a connection is t
 │   └── local_server.py        # Fast local dev server mirroring API Gateway + EventBridge ticks
 └── frontend/                  # React + TypeScript interactive commuter & simulator dashboard
 ```
+
+
+## Quick Start (Local)
+
+1. **Start the backend API (runs the AWS Lambda handler locally):**
+   ```powershell
+   python backend/local_server.py
+   ```
+2. **Start the frontend dashboard:**
+   ```powershell
+   cd frontend
+   npm install
+   npm run dev
+   ```
+   Open `http://localhost:5173`.
+3. **Run backend tests:**
+   ```powershell
+   python -m pytest backend/tests -v
+   ```
+
+## Deploy to AWS (Free Tier / Credits)
+```powershell
+sam build --template template.yaml
+sam deploy --guided
+```
+This provisions `FogModeHttpApi` (API Gateway), `FogModeApiFunction` and `FogMonitorFunction` (Lambda + EventBridge 5-minute schedule), three DynamoDB tables (`FogModeTripsTable`, `FogModeTelemetryTable`, `FogModeAlertsTable`), and `FogModeAlertsTopic` (SNS).

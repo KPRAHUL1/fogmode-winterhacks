@@ -21,3 +21,5 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+.local_state.json
+.pytest_cache/
