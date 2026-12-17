@@ -199,6 +199,43 @@ def handle_request(method: str, path: str, body: dict[str, Any], query: dict[str
             outcome = evaluate_and_persist_trip(active_repo, trip, force_sns_on_notify=True)
             return _response(200, outcome)
 
+        if len(parts) == 5 and parts[4] == "reroute" and method_upper == "POST":
+            target_train = str(body.get("train_number", "")).strip()
+            svc = next(
+                (
+                    s
+                    for s in TRAIN_SERVICES
+                    if s["train_number"] == target_train
+                    and s["origin"] == trip["junction"]
+                    and s["destination"] == trip["destination"]
+                ),
+                None,
+            )
+            if not svc:
+                return _response(404, {"error": f"Fallback service '{target_train}' not found for {trip['junction']}→{trip['destination']}."})
+
+            trip["leg2"] = {
+                "train_number": svc["train_number"],
+                "train_name": svc["train_name"],
+                "scheduled_dep_min": float(svc["scheduled_dep_min"]),
+                "scheduled_arr_min": float(svc["scheduled_arr_min"]),
+                "departure_platform": str(svc.get("default_platform", "1")),
+            }
+            if not active_repo.get_telemetry(svc["train_number"]):
+                active_repo.upsert_telemetry(
+                    svc["train_number"],
+                    {
+                        "reported_delay_min": 4,
+                        "minutes_since_update": 5,
+                        "fog_severity": 0.65,
+                        "signal_quality": "good",
+                        "last_station": trip["junction"],
+                    },
+                )
+            trip["last_alert_at"] = None
+            outcome = evaluate_and_persist_trip(active_repo, trip, force_sns_on_notify=True)
+            return _response(200, outcome)
+
     if clean_path == "/api/alerts" and method_upper == "GET":
         trip_id = query.get("trip_id")
         return _response(200, {"alerts": active_repo.list_alerts(trip_id=trip_id)})

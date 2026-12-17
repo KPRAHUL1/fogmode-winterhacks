@@ -129,3 +129,16 @@ export function subscribeSnsEmail(email: string) {
 export function fetchAwsInspector() {
   return request<AwsInspectorSnapshot>('/api/aws/inspector');
 }
+
+export function rerouteTrip(tripId: string, trainNumber: string) {
+  return request<{ trip: TripRecord; sns_dispatched: boolean }>(`/api/trips/${tripId}/reroute`, {
+    method: 'POST',
+    body: JSON.stringify({ train_number: trainNumber }),
+  });
+}
+
+export function deleteTrip(tripId: string) {
+  return request<{ deleted: string }>(`/api/trips/${tripId}`, {
+    method: 'DELETE',
+  });
+}

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   Activity,
   ArrowRight,
   Bell,
+  ChevronDown,
   CloudSun,
   Layers,
   Plus,
@@ -18,6 +19,7 @@ import {
   fetchNetwork,
   fetchTrips,
   loadScenario,
+  rerouteTrip,
   simulateTrip,
   subscribeSnsEmail,
   syncLiveWeather,
@@ -59,19 +61,36 @@ function riskColor(risk: RiskLevel): string {
 }
 
 type InspectorTab = 'simulator' | 'alerts' | 'aws';
+type BusyAction = 'sweep' | 'weather' | 'sim' | 'reroute' | 'sub' | 'create' | 'scenario' | null;
+
+const TABS: InspectorTab[] = ['simulator', 'alerts', 'aws'];
+
+function readInitialUrlState(): { trip: string; tab: InspectorTab } {
+  const params = new URLSearchParams(window.location.search);
+  const tabParam = params.get('tab');
+  const validTab: InspectorTab =
+    tabParam === 'alerts' || tabParam === 'aws' || tabParam === 'simulator' ? tabParam : 'simulator';
+  return {
+    trip: params.get('trip') || '',
+    tab: validTab,
+  };
+}
 
 export default function App() {
+  const initialUrl = useMemo(() => readInitialUrlState(), []);
+
   const [stations, setStations] = useState<StationInfo[]>([]);
   const [trains, setTrains] = useState<TrainServiceInfo[]>([]);
   const [scenarios, setScenarios] = useState<DemoScenario[]>([]);
   const [trips, setTrips] = useState<TripRecord[]>([]);
-  const [selectedTripId, setSelectedTripId] = useState<string>('');
+  const [selectedTripId, setSelectedTripId] = useState<string>(initialUrl.trip);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [inspector, setInspector] = useState<AwsInspectorSnapshot | null>(null);
   const [liveWeather, setLiveWeather] = useState<WeatherInfo | null>(null);
   const [subEmail, setSubEmail] = useState<string>('');
-  const [activeTab, setActiveTab] = useState<InspectorTab>('simulator');
-  const [busy, setBusy] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState<InspectorTab>(initialUrl.tab);
+  const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [switchingTrain, setSwitchingTrain] = useState<string>('');
   const [sweepBanner, setSweepBanner] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
@@ -92,10 +111,35 @@ export default function App() {
   const [newLeg2Train, setNewLeg2Train] = useState<string>('12310');
   const [newMobility, setNewMobility] = useState<MobilityProfile>('standard');
 
+  const isBusy = busyAction !== null;
+
   const selectedTrip = useMemo(
     () => trips.find((t) => t.trip_id === selectedTripId) || trips[0] || null,
     [trips, selectedTripId],
   );
+
+  // Keep URL query state synchronized with selected trip and panel tab
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (selectedTrip?.trip_id) {
+      params.set('trip', selectedTrip.trip_id);
+    }
+    params.set('tab', activeTab);
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [selectedTrip?.trip_id, activeTab]);
+
+  // Close modal on Escape key per Web Interface Guidelines
+  useEffect(() => {
+    if (!showCreateModal) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCreateModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showCreateModal]);
 
   const syncControlsFromTrip = useCallback((trip: TripRecord | null) => {
     if (!trip) return;
@@ -132,9 +176,11 @@ export default function App() {
         setInspector(inspRes);
 
         const targetId = preferTripId || selectedTripId || tripRes.trips[0]?.trip_id || '';
-        setSelectedTripId(targetId);
-        const target = tripRes.trips.find((t) => t.trip_id === targetId) || tripRes.trips[0] || null;
-        syncControlsFromTrip(target);
+        const resolved = tripRes.trips.find((t) => t.trip_id === targetId) || tripRes.trips[0] || null;
+        if (resolved) {
+          setSelectedTripId(resolved.trip_id);
+          syncControlsFromTrip(resolved);
+        }
         setErrorMsg('');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to reach FogMode backend');
@@ -148,7 +194,7 @@ export default function App() {
   }, []); // initial load
 
   const handleLoadScenario = async (scenarioId: string) => {
-    setBusy(true);
+    setBusyAction('scenario');
     try {
       const res = await loadScenario(scenarioId);
       await refreshAll(res.trip.trip_id);
@@ -156,7 +202,7 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load scenario');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -169,7 +215,7 @@ export default function App() {
     resetCooldown?: boolean;
   }) => {
     if (!selectedTrip) return;
-    setBusy(true);
+    setBusyAction('sim');
     const d1 = overrides?.delay1 ?? leg1Delay;
     const s1 = overrides?.stale1 ?? leg1Stale;
     const fg = overrides?.fog ?? fogSeverity;
@@ -214,12 +260,34 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Simulation failed');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleRerouteToFallback = async (trainNumber: string) => {
+    if (!selectedTrip) return;
+    setBusyAction('reroute');
+    setSwitchingTrain(trainNumber);
+    try {
+      const res = await rerouteTrip(selectedTrip.trip_id, trainNumber);
+      setTrips((prev) => prev.map((t) => (t.trip_id === res.trip.trip_id ? res.trip : t)));
+      syncControlsFromTrip(res.trip);
+      const [alertRes, inspRes] = await Promise.all([fetchAlerts(), fetchAwsInspector()]);
+      setAlerts(alertRes.alerts);
+      setInspector(inspRes);
+      setSweepBanner(
+        `Switched Leg 2 to ${res.trip.leg2.train_number} ${res.trip.leg2.train_name} — status ${res.trip.latest_evaluation.risk_level} (${Math.round(res.trip.latest_evaluation.catch_probability * 100)}% catch odds).`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not switch fallback train');
+    } finally {
+      setBusyAction(null);
+      setSwitchingTrain('');
     }
   };
 
   const handleEventBridgeSweep = async () => {
-    setBusy(true);
+    setBusyAction('sweep');
     try {
       const res = await triggerMonitorSweep();
       setSweepBanner(
@@ -229,13 +297,13 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Sweep failed');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleSyncLiveWeather = async () => {
     if (!selectedTrip) return;
-    setBusy(true);
+    setBusyAction('weather');
     try {
       const res = await syncLiveWeather(selectedTrip.trip_id);
       setLiveWeather(res.weather);
@@ -247,13 +315,13 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Weather sync failed');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleSubscribeEmail = async () => {
     if (!subEmail.trim()) return;
-    setBusy(true);
+    setBusyAction('sub');
     try {
       const res = await subscribeSnsEmail(subEmail.trim());
       setSubEmail('');
@@ -263,7 +331,7 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'SNS subscription failed');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -271,7 +339,7 @@ export default function App() {
     const leg1Svc = trains.find((t) => t.train_number === newLeg1Train);
     const leg2Svc = trains.find((t) => t.train_number === newLeg2Train);
     if (!leg1Svc || !leg2Svc) return;
-    setBusy(true);
+    setBusyAction('create');
     try {
       const res = await createTrip({
         passenger_name: newPassenger || 'Commuter',
@@ -314,7 +382,18 @@ export default function App() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not create trip');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const idx = TABS.indexOf(activeTab);
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setActiveTab(TABS[(idx + 1) % TABS.length]);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length]);
     }
   };
 
@@ -356,23 +435,23 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
-          <button className="btn" onClick={handleEventBridgeSweep} disabled={busy}>
+          <button className="btn" onClick={handleEventBridgeSweep} disabled={isBusy}>
             <RefreshCw size={14} />
-            Run EventBridge Sweep
+            {busyAction === 'sweep' ? 'Running Sweep…' : 'Run EventBridge Sweep'}
           </button>
-          <button className="btn" onClick={handleSyncLiveWeather} disabled={busy || !selectedTrip}>
+          <button className="btn" onClick={handleSyncLiveWeather} disabled={isBusy || !selectedTrip}>
             <CloudSun size={14} />
-            Sync Live Fog Weather
+            {busyAction === 'weather' ? 'Syncing Weather…' : 'Sync Live Fog Weather'}
           </button>
           <button className="btn btn-primary" onClick={() => setShowCreateModal(true)}>
             <Plus size={14} />
-            New Trip
+            New Trip…
           </button>
         </div>
       </header>
 
       {errorMsg && (
-        <div className="notice-strip notice-error">
+        <div className="notice-strip notice-error" role="alert">
           <span>
             <strong>Connection Error:</strong> {errorMsg}
           </span>
@@ -380,11 +459,10 @@ export default function App() {
       )}
 
       {sweepBanner && (
-        <div className="notice-strip">
+        <div className="notice-strip" role="status" aria-live="polite">
           <span className="tabular">{sweepBanner}</span>
           <button
-            className="btn btn-subtle"
-            style={{ padding: '4px 9px', fontSize: '0.73rem' }}
+            className="btn btn-subtle btn-xs"
             onClick={() => setSweepBanner('')}
           >
             Dismiss
@@ -393,7 +471,7 @@ export default function App() {
       )}
 
       {/* Scenario Switcher */}
-      <section className="scenario-bar">
+      <section className="scenario-bar" aria-label="Preset winter fog scenarios">
         {scenarios.map((sc) => {
           const isActive = selectedTrip?.trip_id === `demo-${sc.scenario_id}`;
           return (
@@ -401,7 +479,7 @@ export default function App() {
               key={sc.scenario_id}
               className={`scenario-tab ${isActive ? 'active' : ''}`}
               onClick={() => handleLoadScenario(sc.scenario_id)}
-              disabled={busy}
+              disabled={isBusy}
             >
               <div className="scenario-title">{sc.title}</div>
               <div className="scenario-sub">{sc.subtitle}</div>
@@ -416,8 +494,7 @@ export default function App() {
           {trips.map((t) => (
             <button
               key={t.trip_id}
-              className={`btn ${selectedTrip?.trip_id === t.trip_id ? 'btn-primary' : 'btn-subtle'}`}
-              style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+              className={`btn btn-xs ${selectedTrip?.trip_id === t.trip_id ? 'btn-primary' : 'btn-subtle'}`}
               onClick={() => {
                 setSelectedTripId(t.trip_id);
                 syncControlsFromTrip(t);
@@ -433,7 +510,7 @@ export default function App() {
       )}
 
       {selectedTrip && evalData && (
-        <div className="workspace-grid">
+        <main className="workspace-grid">
           {/* LEFT WORKSPACE: Journey Status, Track Schematic, Transfer Anatomy, Departure Board */}
           <div className="col-stack">
             <section className="panel">
@@ -453,6 +530,11 @@ export default function App() {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {liveWeather && liveWeather.station_code === selectedTrip.junction && (
+                    <span className="brand-env tabular" title={`Source: ${liveWeather.source}`}>
+                      {liveWeather.temperature_c}°C · Vis {liveWeather.visibility_m}m
+                    </span>
+                  )}
                   <span className={`signal-tag staleness-${evalData.leg1_estimate.staleness_label}`}>
                     <Radio size={11} />
                     {evalData.leg1_estimate.staleness_label} ({Math.round(evalData.leg1_estimate.minutes_since_update)}m)
@@ -472,16 +554,6 @@ export default function App() {
                 riskLevel={evalData.risk_level}
                 topFallback={fallbacks[0] || null}
               />
-
-              {liveWeather && liveWeather.station_code === selectedTrip.junction && (
-                <div className="notice-strip" style={{ marginBottom: 14, padding: '7px 11px' }}>
-                  <span className="tabular">
-                    <strong>{liveWeather.station_name}</strong> ({liveWeather.source}):{' '}
-                    {liveWeather.temperature_c}°C · Visibility {liveWeather.visibility_m}m ·{' '}
-                    <strong>{liveWeather.condition_label}</strong>
-                  </span>
-                </div>
-              )}
 
               <div className="metrics-strip">
                 <div className="metric-cell">
@@ -606,11 +678,17 @@ export default function App() {
                 </div>
               </div>
 
-              <ul className="reason-list">
-                {evalData.summary_reasons.map((r, idx) => (
-                  <li key={idx}>{r}</li>
-                ))}
-              </ul>
+              <details className="diag-details">
+                <summary className="diag-summary">
+                  <span>Risk Calculation Factors ({evalData.summary_reasons.length})</span>
+                  <ChevronDown size={14} />
+                </summary>
+                <ul className="reason-list" style={{ marginTop: 8 }}>
+                  {evalData.summary_reasons.map((r, idx) => (
+                    <li key={idx}>{r}</li>
+                  ))}
+                </ul>
+              </details>
             </section>
 
             {/* Fallback Departure Board */}
@@ -637,7 +715,7 @@ export default function App() {
                         <th>PF</th>
                         <th>Buffer</th>
                         <th>Fog Rel.</th>
-                        <th>Availability</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -648,7 +726,9 @@ export default function App() {
                           </td>
                           <td>
                             <div style={{ fontWeight: 600 }}>{fb.train_name}</div>
-                            <div className="muted-xs">{fb.train_class}</div>
+                            <div className="muted-xs">
+                              {fb.train_class} · {fb.seat_hint}
+                            </div>
                           </td>
                           <td className="mono">
                             <div>{fb.departure_str}</div>
@@ -670,7 +750,15 @@ export default function App() {
                             </span>
                           </td>
                           <td className="mono">{Math.round(fb.fog_reliability * 100)}%</td>
-                          <td className="muted-xs">{fb.seat_hint}</td>
+                          <td>
+                            <button
+                              className="btn btn-xs"
+                              onClick={() => handleRerouteToFallback(fb.train_number)}
+                              disabled={isBusy}
+                            >
+                              {switchingTrain === fb.train_number ? 'Switching…' : 'Switch'}
+                            </button>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -682,10 +770,17 @@ export default function App() {
 
           {/* RIGHT WORKSPACE: Tabbed Telemetry Lab / SNS Alert Log / AWS Pipeline */}
           <div className="col-stack">
-            <div className="panel-tabs" role="tablist" aria-label="Operations control tabs">
+            <div
+              className="panel-tabs"
+              role="tablist"
+              aria-label="Operations control tabs"
+              onKeyDown={handleTabKeyDown}
+            >
               <button
                 role="tab"
+                id="tab-simulator"
                 aria-selected={activeTab === 'simulator'}
+                aria-controls="panel-simulator"
                 className={`tab-btn ${activeTab === 'simulator' ? 'active' : ''}`}
                 onClick={() => setActiveTab('simulator')}
               >
@@ -694,7 +789,9 @@ export default function App() {
               </button>
               <button
                 role="tab"
+                id="tab-alerts"
                 aria-selected={activeTab === 'alerts'}
+                aria-controls="panel-alerts"
                 className={`tab-btn ${activeTab === 'alerts' ? 'active' : ''}`}
                 onClick={() => setActiveTab('alerts')}
               >
@@ -703,7 +800,9 @@ export default function App() {
               </button>
               <button
                 role="tab"
+                id="tab-aws"
                 aria-selected={activeTab === 'aws'}
+                aria-controls="panel-aws"
                 className={`tab-btn ${activeTab === 'aws' ? 'active' : ''}`}
                 onClick={() => setActiveTab('aws')}
               >
@@ -713,7 +812,12 @@ export default function App() {
             </div>
 
             {activeTab === 'simulator' && (
-              <section className="panel">
+              <section
+                id="panel-simulator"
+                role="tabpanel"
+                aria-labelledby="tab-simulator"
+                className="panel"
+              >
                 <div className="panel-head" style={{ marginBottom: 12 }}>
                   <h2 className="panel-title">
                     <Activity size={15} />
@@ -723,8 +827,7 @@ export default function App() {
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
                   <button
-                    className="btn"
-                    style={{ fontSize: '0.74rem', padding: '5px 9px' }}
+                    className="btn btn-xs"
                     onClick={() =>
                       handleSimulate({
                         delay1: 12,
@@ -735,15 +838,13 @@ export default function App() {
                         resetCooldown: true,
                       })
                     }
-                    disabled={busy}
+                    disabled={isBusy}
                   >
                     Clear Morning
                   </button>
                   <button
-                    className="btn"
+                    className="btn btn-xs"
                     style={{
-                      fontSize: '0.74rem',
-                      padding: '5px 9px',
                       borderColor: '#fde68a',
                       background: '#fffbeb',
                       color: '#b45309',
@@ -758,15 +859,13 @@ export default function App() {
                         resetCooldown: true,
                       })
                     }
-                    disabled={busy}
+                    disabled={isBusy}
                   >
                     Inject 45m Fog Blackout
                   </button>
                   <button
-                    className="btn"
+                    className="btn btn-xs"
                     style={{
-                      fontSize: '0.74rem',
-                      padding: '5px 9px',
                       borderColor: '#fecdd3',
                       background: '#fff1f2',
                       color: '#be123c',
@@ -781,7 +880,7 @@ export default function App() {
                         resetCooldown: true,
                       })
                     }
-                    disabled={busy}
+                    disabled={isBusy}
                   >
                     Severe Delay (Missed)
                   </button>
@@ -855,7 +954,7 @@ export default function App() {
                   <div className="control-label">
                     <span>GPS Signal Quality</span>
                   </div>
-                  <div className="segmented">
+                  <div className="segmented" role="group" aria-label="GPS Signal Quality">
                     {[
                       { id: 'good', label: 'Good' },
                       { id: 'degraded', label: 'Degraded' },
@@ -865,6 +964,7 @@ export default function App() {
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={leg1Signal === opt.id}
                         className={`seg-btn ${leg1Signal === opt.id ? 'active' : ''}`}
                         onClick={() => setLeg1Signal(opt.id)}
                       >
@@ -878,7 +978,7 @@ export default function App() {
                   <div className="control-label">
                     <span>Passenger Mobility Profile</span>
                   </div>
-                  <div className="segmented">
+                  <div className="segmented" role="group" aria-label="Passenger Mobility Profile">
                     {[
                       { id: 'standard', label: 'Standard' },
                       { id: 'heavy_luggage', label: 'Heavy Bags' },
@@ -887,6 +987,7 @@ export default function App() {
                       <button
                         key={opt.id}
                         type="button"
+                        aria-pressed={mobility === opt.id}
                         className={`seg-btn ${mobility === opt.id ? 'active' : ''}`}
                         onClick={() => setMobility(opt.id as MobilityProfile)}
                       >
@@ -930,21 +1031,20 @@ export default function App() {
                     className="btn btn-primary"
                     style={{ flex: 1, justifyContent: 'center' }}
                     onClick={() => handleSimulate({ resetCooldown: false })}
-                    disabled={busy}
+                    disabled={isBusy}
                   >
-                    Apply &amp; Re-Evaluate
+                    {busyAction === 'sim' ? 'Applying…' : 'Apply & Re-Evaluate'}
                   </button>
                   <button
                     className="btn"
                     onClick={() => handleSimulate({ resetCooldown: true })}
-                    disabled={busy}
+                    disabled={isBusy}
                     title="Clear alert cooldown and re-evaluate"
                   >
                     Force Alert Check
                   </button>
                 </div>
 
-                {/* Compact Hysteresis Gate Pill under Simulator */}
                 <div className="feed-item" style={{ marginTop: 14 }}>
                   <div className="feed-top">
                     <span className="muted-xs" style={{ fontWeight: 700 }}>
@@ -964,7 +1064,12 @@ export default function App() {
             )}
 
             {activeTab === 'alerts' && (
-              <section className="panel">
+              <section
+                id="panel-alerts"
+                role="tabpanel"
+                aria-labelledby="tab-alerts"
+                className="panel"
+              >
                 <div className="panel-head" style={{ marginBottom: 12 }}>
                   <h2 className="panel-title">
                     <Bell size={15} />
@@ -991,12 +1096,17 @@ export default function App() {
                     id="sns-subscribe-email"
                     name="sns-subscribe-email"
                     type="email"
+                    aria-label="Email address for Amazon SNS alerts"
                     placeholder="Subscribe email to SNS alerts..."
                     value={subEmail}
                     onChange={(e) => setSubEmail(e.target.value)}
                   />
-                  <button className="btn" onClick={handleSubscribeEmail} disabled={busy || !subEmail.trim()}>
-                    Subscribe
+                  <button
+                    className="btn"
+                    onClick={handleSubscribeEmail}
+                    disabled={isBusy || !subEmail.trim()}
+                  >
+                    {busyAction === 'sub' ? 'Subscribing…' : 'Subscribe'}
                   </button>
                 </div>
 
@@ -1028,7 +1138,12 @@ export default function App() {
             )}
 
             {activeTab === 'aws' && inspector && (
-              <section className="panel">
+              <section
+                id="panel-aws"
+                role="tabpanel"
+                aria-labelledby="tab-aws"
+                className="panel"
+              >
                 <div className="panel-head" style={{ marginBottom: 12 }}>
                   <h2 className="panel-title">
                     <Layers size={15} />
@@ -1081,23 +1196,33 @@ export default function App() {
               </section>
             )}
           </div>
-        </div>
+        </main>
       )}
 
       {/* New Trip Modal */}
       {showCreateModal && (
-        <div className="modal-backdrop">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-trip-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCreateModal(false);
+          }}
+        >
           <div className="modal-card">
             <div className="panel-head">
-              <h3 className="panel-title">Monitor a New Multi-Leg Winter Trip</h3>
-              <button className="btn btn-subtle" onClick={() => setShowCreateModal(false)}>
+              <h3 id="new-trip-modal-title" className="panel-title">
+                Monitor a New Multi-Leg Winter Trip
+              </h3>
+              <button className="btn btn-subtle btn-xs" onClick={() => setShowCreateModal(false)}>
                 Close
               </button>
             </div>
 
             <div className="control-group">
               <div className="control-label">
-                <span>Passenger Name</span>
+                <label htmlFor="new-passenger-name">Passenger Name</label>
               </div>
               <input
                 id="new-passenger-name"
@@ -1110,7 +1235,7 @@ export default function App() {
 
             <div className="control-group">
               <div className="control-label">
-                <span>Leg 1 Train (Origin → Transfer Junction)</span>
+                <label htmlFor="new-leg1-train">Leg 1 Train (Origin → Transfer Junction)</label>
               </div>
               <select
                 id="new-leg1-train"
@@ -1130,7 +1255,7 @@ export default function App() {
 
             <div className="control-group">
               <div className="control-label">
-                <span>Leg 2 Connecting Train (Junction → Destination)</span>
+                <label htmlFor="new-leg2-train">Leg 2 Connecting Train (Junction → Destination)</label>
               </div>
               <select
                 id="new-leg2-train"
@@ -1148,7 +1273,7 @@ export default function App() {
 
             <div className="control-group">
               <div className="control-label">
-                <span>Mobility / Luggage Transfer Profile</span>
+                <label htmlFor="new-mobility-profile">Mobility / Luggage Transfer Profile</label>
               </div>
               <select
                 id="new-mobility-profile"
@@ -1166,8 +1291,8 @@ export default function App() {
               <button className="btn" onClick={() => setShowCreateModal(false)}>
                 Cancel
               </button>
-              <button className="btn btn-primary" onClick={handleCreateTrip} disabled={busy}>
-                Create &amp; Start Monitoring
+              <button className="btn btn-primary" onClick={handleCreateTrip} disabled={isBusy}>
+                {busyAction === 'create' ? 'Creating…' : 'Create & Start Monitoring'}
               </button>
             </div>
           </div>

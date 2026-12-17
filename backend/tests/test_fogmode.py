@@ -221,3 +221,24 @@ def test_sns_subscribe_inspector_and_weather_sync(tmp_path: Path, monkeypatch: p
     assert insp_body["tables"]["FogModeTrips"] == 1
     assert len(insp_body["sns"]["subscribers"]) == 1
     assert "strands" in insp_body
+
+
+def test_one_click_reroute_switches_leg2_and_recovers_odds(tmp_path: Path) -> None:
+    repo = LocalJsonRepository(state_path=str(tmp_path / "state.json"))
+    trips = json.loads(handle_request("GET", "/api/trips", {}, {}, repo=repo)["body"])["trips"]
+    trip = trips[0]
+    assert trip["latest_evaluation"]["risk_level"] == "MISSED"
+
+    top_fallback = trip["latest_fallbacks"][0]["train_number"]
+    reroute_res = handle_request(
+        "POST",
+        f"/api/trips/{trip['trip_id']}/reroute",
+        {"train_number": top_fallback},
+        {},
+        repo=repo,
+    )
+    assert reroute_res["statusCode"] == 200
+    updated_trip = json.loads(reroute_res["body"])["trip"]
+    assert updated_trip["leg2"]["train_number"] == top_fallback
+    assert updated_trip["latest_evaluation"]["risk_level"] == "SAFE"
+    assert updated_trip["latest_evaluation"]["catch_probability"] > 0.85
