@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   ArrowRight,
-  BellRing,
-  CloudFog,
+  Bell,
   CloudSun,
-  Database,
+  Layers,
   Plus,
   Radio,
   RefreshCw,
-  ShieldCheck,
-  Sparkles,
+  Sliders,
   TrainFront,
 } from 'lucide-react';
 import {
@@ -51,15 +48,17 @@ function formatClock(totalMin: number): string {
 function riskColor(risk: RiskLevel): string {
   switch (risk) {
     case 'SAFE':
-      return '#10b981';
+      return '#0d7a5f';
     case 'WATCH':
-      return '#f59e0b';
+      return '#b45309';
     case 'AT_RISK':
-      return '#fb923c';
+      return '#c2410c';
     case 'MISSED':
-      return '#f43f5e';
+      return '#be123c';
   }
 }
+
+type InspectorTab = 'simulator' | 'alerts' | 'aws';
 
 export default function App() {
   const [stations, setStations] = useState<StationInfo[]>([]);
@@ -71,6 +70,7 @@ export default function App() {
   const [inspector, setInspector] = useState<AwsInspectorSnapshot | null>(null);
   const [liveWeather, setLiveWeather] = useState<WeatherInfo | null>(null);
   const [subEmail, setSubEmail] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<InspectorTab>('simulator');
   const [busy, setBusy] = useState<boolean>(false);
   const [sweepBanner, setSweepBanner] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -335,77 +335,71 @@ export default function App() {
   const fallbacks = selectedTrip?.latest_fallbacks || [];
   const stationMap = useMemo(() => Object.fromEntries(stations.map((s) => [s.code, s])), [stations]);
 
+  const transferTotal = evalData?.transfer.total_required_min || 1;
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-wrap">
-          <div className="brand-logo">
-            <CloudFog size={22} />
+          <div className="brand-mark">
+            <TrainFront size={18} />
           </div>
           <div>
-            <h1 className="brand-title">FogMode</h1>
+            <div className="brand-title-row">
+              <h1 className="brand-title">FogMode</h1>
+              <span className="brand-env">WINTER DISPATCH · IN</span>
+            </div>
             <p className="brand-sub">
-              Winter Fog Multi-Leg Train Connection Guardian · Patchy Telemetry &amp; Platform Risk Engine
+              Multi-leg winter connection risk under patchy telemetry &amp; variable platform transfers
             </p>
           </div>
         </div>
 
         <div className="topbar-actions">
-          <div className="aws-pill-row">
-            <span className="aws-pill">EventBridge (5m)</span>
-            <span className="aws-pill">AWS Lambda</span>
-            <span className="aws-pill">DynamoDB</span>
-            <span className="aws-pill">Amazon SNS</span>
-            <span className="aws-pill">Strands Agents</span>
-          </div>
-          <button className="btn btn-amber" onClick={handleEventBridgeSweep} disabled={busy}>
-            <RefreshCw size={15} />
+          <button className="btn" onClick={handleEventBridgeSweep} disabled={busy}>
+            <RefreshCw size={14} />
             Run EventBridge Sweep
           </button>
           <button className="btn" onClick={handleSyncLiveWeather} disabled={busy || !selectedTrip}>
-            <CloudSun size={15} />
+            <CloudSun size={14} />
             Sync Live Fog Weather
           </button>
           <button className="btn btn-primary" onClick={() => setShowCreateModal(true)}>
-            <Plus size={15} />
+            <Plus size={14} />
             New Trip
           </button>
         </div>
       </header>
 
       {errorMsg && (
-        <div className="card" style={{ borderColor: '#f43f5e', marginBottom: 14, color: '#fda4af' }}>
-          <strong>Connection Error:</strong> {errorMsg}
+        <div className="notice-strip notice-error">
+          <span>
+            <strong>Connection Error:</strong> {errorMsg}
+          </span>
         </div>
       )}
 
       {sweepBanner && (
-        <div
-          className="card"
-          style={{
-            padding: '10px 14px',
-            marginBottom: 14,
-            borderColor: 'rgba(56, 189, 248, 0.45)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-          }}
-        >
-          <span style={{ fontSize: '0.84rem', color: '#bae6fd' }}>{sweepBanner}</span>
-          <button className="btn" style={{ padding: '4px 9px', fontSize: '0.75rem' }} onClick={() => setSweepBanner('')}>
+        <div className="notice-strip">
+          <span className="tabular">{sweepBanner}</span>
+          <button
+            className="btn btn-subtle"
+            style={{ padding: '4px 9px', fontSize: '0.73rem' }}
+            onClick={() => setSweepBanner('')}
+          >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Curated Demo Scenarios */}
-      <section className="scenario-strip">
+      {/* Scenario Switcher */}
+      <section className="scenario-bar">
         {scenarios.map((sc) => {
           const isActive = selectedTrip?.trip_id === `demo-${sc.scenario_id}`;
           return (
             <button
               key={sc.scenario_id}
-              className={`scenario-card ${isActive ? 'active' : ''}`}
+              className={`scenario-tab ${isActive ? 'active' : ''}`}
               onClick={() => handleLoadScenario(sc.scenario_id)}
               disabled={busy}
             >
@@ -416,48 +410,54 @@ export default function App() {
         })}
       </section>
 
-      {/* Active Trips Tabs if user created custom trips */}
+      {/* Active Trip Switcher when multiple trips exist */}
       {trips.length > 1 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
           {trips.map((t) => (
             <button
               key={t.trip_id}
-              className={`btn ${selectedTrip?.trip_id === t.trip_id ? 'btn-primary' : ''}`}
+              className={`btn ${selectedTrip?.trip_id === t.trip_id ? 'btn-primary' : 'btn-subtle'}`}
+              style={{ padding: '5px 10px', fontSize: '0.76rem' }}
               onClick={() => {
                 setSelectedTripId(t.trip_id);
                 syncControlsFromTrip(t);
               }}
             >
-              <TrainFront size={14} />
-              {t.origin}→{t.junction}→{t.destination} ({t.latest_evaluation.risk_level})
+              <span className="mono">
+                {t.origin}→{t.junction}→{t.destination}
+              </span>
+              <span>· {t.latest_evaluation.risk_level}</span>
             </button>
           ))}
         </div>
       )}
 
       {selectedTrip && evalData && (
-        <div className="main-grid">
-          {/* LEFT COLUMN: Risk Evaluation, Transfer Timeline, Strands Briefing, Fallbacks */}
-          <div className="stack-col">
-            <section className="card">
-              <div className="card-header">
+        <div className="workspace-grid">
+          {/* LEFT WORKSPACE: Journey Status, Track Schematic, Transfer Anatomy, Departure Board */}
+          <div className="col-stack">
+            <section className="panel">
+              <div className="panel-head">
                 <div>
-                  <h2 className="card-title">
-                    <TrainFront size={18} color="#38bdf8" />
-                    {selectedTrip.origin} → {selectedTrip.junction} → {selectedTrip.destination}
-                  </h2>
-                  <div className="muted-xs" style={{ marginTop: 4 }}>
-                    Passenger: <strong>{selectedTrip.passenger_name}</strong> · Transfer at{' '}
+                  <div className="route-hero-code mono">
+                    <span>{selectedTrip.origin}</span>
+                    <ArrowRight size={16} color="#767d8c" />
+                    <span>{selectedTrip.junction}</span>
+                    <ArrowRight size={16} color="#767d8c" />
+                    <span>{selectedTrip.destination}</span>
+                  </div>
+                  <div className="meta-line">
+                    Passenger <strong>{selectedTrip.passenger_name}</strong> · Junction{' '}
                     <strong>{stationMap[selectedTrip.junction]?.name || selectedTrip.junction}</strong> ·{' '}
-                    Profile: <strong>{selectedTrip.mobility_profile.replace('_', ' ')}</strong>
+                    Transfer mode: <strong>{selectedTrip.mobility_profile.replace('_', ' ')}</strong>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span className={`badge staleness-${evalData.leg1_estimate.staleness_label}`}>
-                    <Radio size={12} />
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span className={`signal-tag staleness-${evalData.leg1_estimate.staleness_label}`}>
+                    <Radio size={11} />
                     {evalData.leg1_estimate.staleness_label} ({Math.round(evalData.leg1_estimate.minutes_since_update)}m)
                   </span>
-                  <span className={`badge risk-${evalData.risk_level}`}>{evalData.risk_level}</span>
+                  <span className={`signal-tag risk-${evalData.risk_level}`}>{evalData.risk_level}</span>
                 </div>
               </div>
 
@@ -474,103 +474,135 @@ export default function App() {
               />
 
               {liveWeather && liveWeather.station_code === selectedTrip.junction && (
-                <div
-                  className="muted-xs"
-                  style={{
-                    marginBottom: 12,
-                    padding: '6px 10px',
-                    borderRadius: 8,
-                    background: 'rgba(56, 189, 248, 0.08)',
-                    border: '1px solid rgba(56, 189, 248, 0.25)',
-                  }}
-                >
-                  Live Junction Weather ({liveWeather.source}): <strong>{liveWeather.station_name}</strong> ·{' '}
-                  {liveWeather.temperature_c}°C · Visibility {liveWeather.visibility_m}m ·{' '}
-                  <strong>{liveWeather.condition_label}</strong>
+                <div className="notice-strip" style={{ marginBottom: 14, padding: '7px 11px' }}>
+                  <span className="tabular">
+                    <strong>{liveWeather.station_name}</strong> ({liveWeather.source}):{' '}
+                    {liveWeather.temperature_c}°C · Visibility {liveWeather.visibility_m}m ·{' '}
+                    <strong>{liveWeather.condition_label}</strong>
+                  </span>
                 </div>
               )}
 
-              <div className="kpi-grid">
-                <div className="kpi-box">
-                  <div className="kpi-label">Catch Probability</div>
-                  <div className="kpi-value" style={{ color: riskColor(evalData.risk_level) }}>
+              <div className="metrics-strip">
+                <div className="metric-cell">
+                  <div className="metric-label">Catch Odds</div>
+                  <div className="metric-val" style={{ color: riskColor(evalData.risk_level) }}>
                     {Math.round(evalData.catch_probability * 100)}%
                   </div>
-                  <div className="kpi-sub">Confidence: {Math.round(evalData.confidence_score * 100)}%</div>
+                  <div className="metric-sub tabular">Conf {Math.round(evalData.confidence_score * 100)}%</div>
                 </div>
-                <div className="kpi-box">
-                  <div className="kpi-label">Expected Margin</div>
-                  <div className="kpi-value">
+                <div className="metric-cell">
+                  <div className="metric-label">Net Margin</div>
+                  <div className="metric-val">
                     {evalData.expected_margin_min >= 0 ? '+' : ''}
                     {evalData.expected_margin_min}m
                   </div>
-                  <div className="kpi-sub">P80 worst: {evalData.p80_worst_case_margin_min}m</div>
+                  <div className="metric-sub tabular">P80: {evalData.p80_worst_case_margin_min}m</div>
                 </div>
-                <div className="kpi-box">
-                  <div className="kpi-label">Leg 1 Effective Delay</div>
-                  <div className="kpi-value">+{evalData.leg1_estimate.expected_delay_min}m</div>
-                  <div className="kpi-sub">
-                    Rep +{evalData.leg1_estimate.reported_delay_min}m + Drift +{evalData.leg1_estimate.expected_drift_min}m
+                <div className="metric-cell">
+                  <div className="metric-label">Leg 1 Delay</div>
+                  <div className="metric-val">+{evalData.leg1_estimate.expected_delay_min}m</div>
+                  <div className="metric-sub tabular">
+                    {evalData.leg1_estimate.reported_delay_min}m + {evalData.leg1_estimate.expected_drift_min}m drift
                   </div>
                 </div>
-                <div className="kpi-box">
-                  <div className="kpi-label">Platform Transfer</div>
-                  <div className="kpi-value">{evalData.transfer.total_required_min}m</div>
-                  <div className="kpi-sub">
+                <div className="metric-cell">
+                  <div className="metric-label">Xfer Needed</div>
+                  <div className="metric-val">{evalData.transfer.total_required_min}m</div>
+                  <div className="metric-sub tabular">
                     PF {selectedTrip.leg1.arrival_platform} → PF {selectedTrip.leg2.departure_platform}
                   </div>
                 </div>
               </div>
 
-              <div className="prob-bar-track" title="Estimated connection catch probability">
-                <div
-                  className="prob-bar-fill"
-                  style={{
-                    width: `${Math.round(evalData.catch_probability * 100)}%`,
-                    backgroundColor: riskColor(evalData.risk_level),
-                  }}
-                />
+              {briefing && (
+                <div className={`verdict-callout ${evalData.risk_level}`}>
+                  <div className="verdict-top">
+                    <span className="muted-xs mono" style={{ fontWeight: 600 }}>
+                      ACTION BRIEFING · {briefing.engine.toUpperCase()}
+                    </span>
+                  </div>
+                  <p className="verdict-headline">{briefing.headline}</p>
+                  <p className="verdict-body">{briefing.recommended_action}</p>
+                  <div className="checklist-row">
+                    {briefing.checklist.map((item, idx) => (
+                      <span key={idx} className="checklist-chip tabular">
+                        {item}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Leg 1 & Leg 2 Timings */}
+              <div className="leg-pair-grid">
+                <div className="leg-box">
+                  <div className="leg-kicker">Leg 1 · Incoming</div>
+                  <div className="leg-title">
+                    <span className="mono">{selectedTrip.leg1.train_number}</span> · {selectedTrip.leg1.train_name}
+                  </div>
+                  <div className="leg-times tabular">
+                    Sched {formatClock(selectedTrip.leg1.scheduled_arr_min)} → Est{' '}
+                    <strong>{evalData.estimated_leg1_arrival_str}</strong> · PF {selectedTrip.leg1.arrival_platform}
+                  </div>
+                </div>
+                <div className="leg-box">
+                  <div className="leg-kicker">Leg 2 · Onward</div>
+                  <div className="leg-title">
+                    <span className="mono">{selectedTrip.leg2.train_number}</span> · {selectedTrip.leg2.train_name}
+                  </div>
+                  <div className="leg-times tabular">
+                    Sched {formatClock(selectedTrip.leg2.scheduled_dep_min)} → Est{' '}
+                    <strong>{evalData.estimated_leg2_departure_str}</strong> · PF {selectedTrip.leg2.departure_platform}
+                  </div>
+                </div>
               </div>
 
-              <div className="timeline-box">
-                <div className="timeline-row">
-                  <div className="leg-pill">
-                    <div className="leg-tag">Leg 1 Arrival</div>
-                    <div className="leg-name">
-                      {selectedTrip.leg1.train_number} · {selectedTrip.leg1.train_name}
-                    </div>
-                    <div className="leg-meta">
-                      Sched {formatClock(selectedTrip.leg1.scheduled_arr_min)} → Est{' '}
-                      <strong>{evalData.estimated_leg1_arrival_str}</strong> (PF {selectedTrip.leg1.arrival_platform})
-                    </div>
-                  </div>
-
-                  <ArrowRight size={18} color="#64748b" />
-
-                  <div className="transfer-center">
-                    <div style={{ fontSize: '0.72rem', color: '#93c5fd', fontWeight: 700 }}>
-                      TRANSFER ({evalData.transfer.total_required_min}m)
-                    </div>
-                    <div className="muted-xs" style={{ marginTop: 3 }}>
-                      Walk {evalData.transfer.base_walk_min}m · FOB {evalData.transfer.fob_crossing_min}m
-                    </div>
-                    <div className="muted-xs">
-                      Mob +{evalData.transfer.mobility_extra_min}m · Fog +{evalData.transfer.fog_congestion_buffer_min}m
-                    </div>
-                  </div>
-
-                  <ArrowRight size={18} color="#64748b" />
-
-                  <div className="leg-pill">
-                    <div className="leg-tag">Leg 2 Departure</div>
-                    <div className="leg-name">
-                      {selectedTrip.leg2.train_number} · {selectedTrip.leg2.train_name}
-                    </div>
-                    <div className="leg-meta">
-                      Sched {formatClock(selectedTrip.leg2.scheduled_dep_min)} → Est{' '}
-                      <strong>{evalData.estimated_leg2_departure_str}</strong> (PF {selectedTrip.leg2.departure_platform})
-                    </div>
-                  </div>
+              {/* Transfer Time Proportional Bar */}
+              <div className="transfer-box">
+                <div className="transfer-head">
+                  <strong>
+                    Transfer Anatomy at {selectedTrip.junction} ({evalData.transfer.total_required_min} min)
+                  </strong>
+                  <span className="muted-xs tabular">
+                    Sched layover: {evalData.scheduled_layover_min}m
+                  </span>
+                </div>
+                <div className="stacked-bar" aria-label="Transfer duration breakdown">
+                  <div
+                    className="seg-walk"
+                    style={{ width: `${(evalData.transfer.base_walk_min / transferTotal) * 100}%` }}
+                  />
+                  <div
+                    className="seg-fob"
+                    style={{ width: `${(evalData.transfer.fob_crossing_min / transferTotal) * 100}%` }}
+                  />
+                  <div
+                    className="seg-mob"
+                    style={{ width: `${(evalData.transfer.mobility_extra_min / transferTotal) * 100}%` }}
+                  />
+                  <div
+                    className="seg-fog"
+                    style={{ width: `${(evalData.transfer.fog_congestion_buffer_min / transferTotal) * 100}%` }}
+                  />
+                </div>
+                <div className="legend-row tabular">
+                  <span>
+                    <span className="legend-dot seg-walk" />
+                    Walk {evalData.transfer.base_walk_min}m
+                  </span>
+                  <span>
+                    <span className="legend-dot seg-fob" />
+                    FOB {evalData.transfer.fob_crossing_min}m
+                  </span>
+                  <span>
+                    <span className="legend-dot seg-mob" />
+                    Mobility +{evalData.transfer.mobility_extra_min}m
+                  </span>
+                  <span>
+                    <span className="legend-dot seg-fog" />
+                    Fog crowd +{evalData.transfer.fog_congestion_buffer_min}m
+                  </span>
                 </div>
               </div>
 
@@ -581,46 +613,13 @@ export default function App() {
               </ul>
             </section>
 
-            {/* Strands Agent Briefing */}
-            {briefing && (
-              <section className="briefing-box">
-                <div className="card-header" style={{ marginBottom: 8 }}>
-                  <h3 className="card-title">
-                    <Sparkles size={17} color="#38bdf8" />
-                    AWS Strands Commuter Briefing
-                  </h3>
-                  <span className="aws-pill">{briefing.engine}</span>
-                </div>
-                <p className="briefing-headline">{briefing.headline}</p>
-                <p className="briefing-body">{briefing.recommended_action}</p>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {briefing.checklist.map((item, idx) => (
-                    <span
-                      key={idx}
-                      style={{
-                        fontSize: '0.75rem',
-                        background: 'rgba(15, 23, 42, 0.7)',
-                        border: '1px solid rgba(56, 189, 248, 0.25)',
-                        padding: '4px 10px',
-                        borderRadius: 8,
-                        color: '#cbd5e1',
-                      }}
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Ranked Fallback Services */}
-            <section className="card">
-              <div className="card-header">
-                <h3 className="card-title">
-                  <ShieldCheck size={17} color="#10b981" />
-                  Next Viable Connections from {selectedTrip.junction} → {selectedTrip.destination}
-                </h3>
-                <span className="muted-xs">Ranked by buffer + winter reliability</span>
+            {/* Fallback Departure Board */}
+            <section className="panel">
+              <div className="panel-head" style={{ marginBottom: 10 }}>
+                <h2 className="panel-title">
+                  Next Viable Connections · {selectedTrip.junction} → {selectedTrip.destination}
+                </h2>
+                <span className="muted-xs">Ranked by post-transfer margin &amp; winter reliability</span>
               </div>
 
               {fallbacks.length === 0 ? (
@@ -628,355 +627,456 @@ export default function App() {
                   No same-corridor fallback services remaining within window for this arrival estimate.
                 </div>
               ) : (
-                <div className="fallback-list">
-                  {fallbacks.map((fb) => (
-                    <div key={fb.train_number} className="fallback-item">
-                      <div className="fallback-left">
-                        <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
-                          {fb.train_number} · {fb.train_name}{' '}
-                          <span className="muted-xs">({fb.train_class})</span>
-                        </div>
-                        <div className="muted-xs">
-                          Departs <strong>{fb.departure_str}</strong> (PF {fb.departure_platform}) · Arrives{' '}
-                          {fb.arrival_str} · {fb.seat_hint}
-                        </div>
-                      </div>
-                      <div className="fallback-right">
-                        <span
-                          className={`badge ${
-                            fb.buffer_after_transfer_min >= 18
-                              ? 'risk-SAFE'
-                              : fb.buffer_after_transfer_min >= 5
-                                ? 'risk-WATCH'
-                                : 'risk-AT_RISK'
-                          }`}
-                        >
-                          {fb.confidence_tag} ({fb.buffer_after_transfer_min >= 0 ? '+' : ''}
-                          {fb.buffer_after_transfer_min}m)
-                        </span>
-                        <span className="muted-xs">
-                          Fog reliability: {Math.round(fb.fog_reliability * 100)}%
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                <div className="table-wrap">
+                  <table className="dispatch-table">
+                    <thead>
+                      <tr>
+                        <th>Train</th>
+                        <th>Service</th>
+                        <th>Departs</th>
+                        <th>PF</th>
+                        <th>Buffer</th>
+                        <th>Fog Rel.</th>
+                        <th>Availability</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fallbacks.map((fb) => (
+                        <tr key={fb.train_number}>
+                          <td className="mono" style={{ fontWeight: 600 }}>
+                            {fb.train_number}
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{fb.train_name}</div>
+                            <div className="muted-xs">{fb.train_class}</div>
+                          </td>
+                          <td className="mono">
+                            <div>{fb.departure_str}</div>
+                            <div className="muted-xs">Arr {fb.arrival_str}</div>
+                          </td>
+                          <td className="mono">PF {fb.departure_platform}</td>
+                          <td>
+                            <span
+                              className={`signal-tag ${
+                                fb.buffer_after_transfer_min >= 18
+                                  ? 'risk-SAFE'
+                                  : fb.buffer_after_transfer_min >= 5
+                                    ? 'risk-WATCH'
+                                    : 'risk-AT_RISK'
+                              }`}
+                            >
+                              {fb.buffer_after_transfer_min >= 0 ? '+' : ''}
+                              {fb.buffer_after_transfer_min}m
+                            </span>
+                          </td>
+                          <td className="mono">{Math.round(fb.fog_reliability * 100)}%</td>
+                          <td className="muted-xs">{fb.seat_hint}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </section>
           </div>
 
-          {/* RIGHT COLUMN: Live Patchy Telemetry Simulator & SNS/Hysteresis Audit */}
-          <div className="stack-col">
-            <section className="card">
-              <div className="card-header">
-                <h3 className="card-title">
-                  <Activity size={17} color="#f59e0b" />
-                  Fog &amp; Patchy Telemetry Simulator
-                </h3>
-              </div>
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-                <button
-                  className="btn"
-                  style={{ fontSize: '0.76rem', padding: '6px 10px' }}
-                  onClick={() =>
-                    handleSimulate({
-                      delay1: 12,
-                      stale1: 5,
-                      fog: 0.35,
-                      sig: 'good',
-                      delay2: 4,
-                      resetCooldown: true,
-                    })
-                  }
-                  disabled={busy}
-                >
-                  Clear Morning
-                </button>
-                <button
-                  className="btn btn-amber"
-                  style={{ fontSize: '0.76rem', padding: '6px 10px' }}
-                  onClick={() =>
-                    handleSimulate({
-                      delay1: 28,
-                      stale1: 45,
-                      fog: 0.9,
-                      sig: 'patchy',
-                      delay2: 4,
-                      resetCooldown: true,
-                    })
-                  }
-                  disabled={busy}
-                >
-                  Inject 45m Fog Blackout
-                </button>
-                <button
-                  className="btn"
-                  style={{ fontSize: '0.76rem', padding: '6px 10px', borderColor: '#f43f5e', color: '#fda4af' }}
-                  onClick={() =>
-                    handleSimulate({
-                      delay1: 58,
-                      stale1: 52,
-                      fog: 0.95,
-                      sig: 'lost',
-                      delay2: 2,
-                      resetCooldown: true,
-                    })
-                  }
-                  disabled={busy}
-                >
-                  Severe Delay (Missed)
-                </button>
-              </div>
-
-              <div className="control-group">
-                <div className="control-label">
-                  <span>Leg 1 Reported Delay</span>
-                  <span>+{leg1Delay} min</span>
-                </div>
-                <input
-                  id="sim-leg1-delay"
-                  name="sim-leg1-delay"
-                  type="range"
-                  min={0}
-                  max={120}
-                  value={leg1Delay}
-                  onChange={(e) => setLeg1Delay(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="control-group">
-                <div className="control-label">
-                  <span>Telemetry Staleness (Time Since Last Ping)</span>
-                  <span>{leg1Stale} min</span>
-                </div>
-                <input
-                  id="sim-leg1-stale"
-                  name="sim-leg1-stale"
-                  type="range"
-                  min={0}
-                  max={90}
-                  value={leg1Stale}
-                  onChange={(e) => setLeg1Stale(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="control-group">
-                <div className="control-label">
-                  <span>Corridor Fog Severity</span>
-                  <span>{Math.round(fogSeverity * 100)}%</span>
-                </div>
-                <input
-                  id="sim-fog-severity"
-                  name="sim-fog-severity"
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(fogSeverity * 100)}
-                  onChange={(e) => setFogSeverity(Number(e.target.value) / 100)}
-                />
-              </div>
-
-              <div className="control-group">
-                <div className="control-label">
-                  <span>Leg 2 Departure Delay (Extends Buffer)</span>
-                  <span>+{leg2Delay} min</span>
-                </div>
-                <input
-                  id="sim-leg2-delay"
-                  name="sim-leg2-delay"
-                  type="range"
-                  min={0}
-                  max={60}
-                  value={leg2Delay}
-                  onChange={(e) => setLeg2Delay(Number(e.target.value))}
-                />
-              </div>
-
-              <div className="two-col" style={{ marginBottom: 12 }}>
-                <div className="control-group" style={{ marginBottom: 0 }}>
-                  <div className="control-label">
-                    <span>Signal Quality</span>
-                  </div>
-                  <select
-                    id="sim-signal-quality"
-                    name="sim-signal-quality"
-                    value={leg1Signal}
-                    onChange={(e) => setLeg1Signal(e.target.value)}
-                  >
-                    <option value="good">Good (Live GPS)</option>
-                    <option value="degraded">Degraded</option>
-                    <option value="patchy">Patchy</option>
-                    <option value="lost">Blackout / Lost</option>
-                  </select>
-                </div>
-
-                <div className="control-group" style={{ marginBottom: 0 }}>
-                  <div className="control-label">
-                    <span>Mobility Profile</span>
-                  </div>
-                  <select
-                    id="sim-mobility-profile"
-                    name="sim-mobility-profile"
-                    value={mobility}
-                    onChange={(e) => setMobility(e.target.value as MobilityProfile)}
-                  >
-                    <option value="standard">Standard</option>
-                    <option value="heavy_luggage">Heavy Luggage</option>
-                    <option value="elderly_assisted">Elderly / Assisted</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="two-col" style={{ marginBottom: 14 }}>
-                <div className="control-group" style={{ marginBottom: 0 }}>
-                  <div className="control-label">
-                    <span>Leg 1 Arrival PF</span>
-                  </div>
-                  <input
-                    id="sim-arr-platform"
-                    name="sim-arr-platform"
-                    type="text"
-                    value={arrPlatform}
-                    onChange={(e) => setArrPlatform(e.target.value)}
-                  />
-                </div>
-                <div className="control-group" style={{ marginBottom: 0 }}>
-                  <div className="control-label">
-                    <span>Leg 2 Departure PF</span>
-                  </div>
-                  <input
-                    id="sim-dep-platform"
-                    name="sim-dep-platform"
-                    type="text"
-                    value={depPlatform}
-                    onChange={(e) => setDepPlatform(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  className="btn btn-primary"
-                  style={{ flex: 1, justifyContent: 'center' }}
-                  onClick={() => handleSimulate({ resetCooldown: false })}
-                  disabled={busy}
-                >
-                  Apply &amp; Re-Evaluate
-                </button>
-                <button
-                  className="btn"
-                  onClick={() => handleSimulate({ resetCooldown: true })}
-                  disabled={busy}
-                  title="Clear alert cooldown and re-evaluate"
-                >
-                  Force Alert Check
-                </button>
-              </div>
-            </section>
-
-            {/* Hysteresis Gate & SNS Alert Feed */}
-            <section className="card">
-              <div className="card-header">
-                <h3 className="card-title">
-                  <BellRing size={17} color="#38bdf8" />
-                  Hysteresis Gate &amp; Amazon SNS Log
-                </h3>
-              </div>
-
-              <div
-                className="alert-item"
-                style={{
-                  marginBottom: 12,
-                  borderColor: evalData.alert_decision.suppressed_by_hysteresis
-                    ? 'rgba(245, 158, 11, 0.45)'
-                    : 'rgba(56, 189, 248, 0.45)',
-                }}
+          {/* RIGHT WORKSPACE: Tabbed Telemetry Lab / SNS Alert Log / AWS Pipeline */}
+          <div className="col-stack">
+            <div className="panel-tabs" role="tablist" aria-label="Operations control tabs">
+              <button
+                role="tab"
+                aria-selected={activeTab === 'simulator'}
+                className={`tab-btn ${activeTab === 'simulator' ? 'active' : ''}`}
+                onClick={() => setActiveTab('simulator')}
               >
-                <div className="alert-top">
-                  <strong style={{ fontSize: '0.82rem' }}>Latest Alert Gate Decision</strong>
-                  <span className="badge risk-WATCH" style={{ fontSize: '0.68rem' }}>
-                    {evalData.alert_decision.should_notify
-                      ? 'SNS DISPATCHED'
-                      : evalData.alert_decision.suppressed_by_hysteresis
-                        ? 'HELD BY HYSTERESIS'
-                        : 'NO ALERT NEEDED'}
-                  </span>
+                <Sliders size={13} />
+                Simulator
+              </button>
+              <button
+                role="tab"
+                aria-selected={activeTab === 'alerts'}
+                className={`tab-btn ${activeTab === 'alerts' ? 'active' : ''}`}
+                onClick={() => setActiveTab('alerts')}
+              >
+                <Bell size={13} />
+                SNS Log ({alerts.length})
+              </button>
+              <button
+                role="tab"
+                aria-selected={activeTab === 'aws'}
+                className={`tab-btn ${activeTab === 'aws' ? 'active' : ''}`}
+                onClick={() => setActiveTab('aws')}
+              >
+                <Layers size={13} />
+                AWS Stack
+              </button>
+            </div>
+
+            {activeTab === 'simulator' && (
+              <section className="panel">
+                <div className="panel-head" style={{ marginBottom: 12 }}>
+                  <h2 className="panel-title">
+                    <Activity size={15} />
+                    Fog &amp; Patchy Telemetry Simulator
+                  </h2>
                 </div>
-                <div className="muted-xs">{evalData.alert_decision.reason}</div>
-              </div>
 
-              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-                <input
-                  id="sns-subscribe-email"
-                  name="sns-subscribe-email"
-                  type="email"
-                  placeholder="Subscribe email to SNS alerts..."
-                  value={subEmail}
-                  onChange={(e) => setSubEmail(e.target.value)}
-                />
-                <button className="btn" onClick={handleSubscribeEmail} disabled={busy || !subEmail.trim()}>
-                  Subscribe
-                </button>
-              </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  <button
+                    className="btn"
+                    style={{ fontSize: '0.74rem', padding: '5px 9px' }}
+                    onClick={() =>
+                      handleSimulate({
+                        delay1: 12,
+                        stale1: 5,
+                        fog: 0.35,
+                        sig: 'good',
+                        delay2: 4,
+                        resetCooldown: true,
+                      })
+                    }
+                    disabled={busy}
+                  >
+                    Clear Morning
+                  </button>
+                  <button
+                    className="btn"
+                    style={{
+                      fontSize: '0.74rem',
+                      padding: '5px 9px',
+                      borderColor: '#fde68a',
+                      background: '#fffbeb',
+                      color: '#b45309',
+                    }}
+                    onClick={() =>
+                      handleSimulate({
+                        delay1: 28,
+                        stale1: 45,
+                        fog: 0.9,
+                        sig: 'patchy',
+                        delay2: 4,
+                        resetCooldown: true,
+                      })
+                    }
+                    disabled={busy}
+                  >
+                    Inject 45m Fog Blackout
+                  </button>
+                  <button
+                    className="btn"
+                    style={{
+                      fontSize: '0.74rem',
+                      padding: '5px 9px',
+                      borderColor: '#fecdd3',
+                      background: '#fff1f2',
+                      color: '#be123c',
+                    }}
+                    onClick={() =>
+                      handleSimulate({
+                        delay1: 58,
+                        stale1: 52,
+                        fog: 0.95,
+                        sig: 'lost',
+                        delay2: 2,
+                        resetCooldown: true,
+                      })
+                    }
+                    disabled={busy}
+                  >
+                    Severe Delay (Missed)
+                  </button>
+                </div>
 
-              <div className="alert-feed">
-                {alerts.length === 0 ? (
-                  <div className="muted-xs">No SNS alerts published yet.</div>
-                ) : (
-                  alerts.map((al) => (
-                    <div key={al.alert_id} className="alert-item">
-                      <div className="alert-top">
-                        <span className={`badge risk-${al.risk_level}`} style={{ fontSize: '0.68rem' }}>
-                          <AlertTriangle size={11} />
-                          {al.risk_level} · {Math.round(al.catch_probability * 100)}%
-                        </span>
-                        <span className="muted-xs">
-                          {new Date(al.created_at).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
-                        </span>
+                <div className="control-group">
+                  <div className="control-label">
+                    <label htmlFor="sim-leg1-delay">Leg 1 Reported Delay</label>
+                    <span className="mono">+{leg1Delay}m</span>
+                  </div>
+                  <input
+                    id="sim-leg1-delay"
+                    name="sim-leg1-delay"
+                    type="range"
+                    min={0}
+                    max={120}
+                    value={leg1Delay}
+                    onChange={(e) => setLeg1Delay(Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="control-group">
+                  <div className="control-label">
+                    <label htmlFor="sim-leg1-stale">Telemetry Staleness (Ping Age)</label>
+                    <span className="mono">{leg1Stale}m</span>
+                  </div>
+                  <input
+                    id="sim-leg1-stale"
+                    name="sim-leg1-stale"
+                    type="range"
+                    min={0}
+                    max={90}
+                    value={leg1Stale}
+                    onChange={(e) => setLeg1Stale(Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="control-group">
+                  <div className="control-label">
+                    <label htmlFor="sim-fog-severity">Corridor Fog Severity</label>
+                    <span className="mono">{Math.round(fogSeverity * 100)}%</span>
+                  </div>
+                  <input
+                    id="sim-fog-severity"
+                    name="sim-fog-severity"
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(fogSeverity * 100)}
+                    onChange={(e) => setFogSeverity(Number(e.target.value) / 100)}
+                  />
+                </div>
+
+                <div className="control-group">
+                  <div className="control-label">
+                    <label htmlFor="sim-leg2-delay">Leg 2 Departure Delay</label>
+                    <span className="mono">+{leg2Delay}m</span>
+                  </div>
+                  <input
+                    id="sim-leg2-delay"
+                    name="sim-leg2-delay"
+                    type="range"
+                    min={0}
+                    max={60}
+                    value={leg2Delay}
+                    onChange={(e) => setLeg2Delay(Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="control-group">
+                  <div className="control-label">
+                    <span>GPS Signal Quality</span>
+                  </div>
+                  <div className="segmented">
+                    {[
+                      { id: 'good', label: 'Good' },
+                      { id: 'degraded', label: 'Degraded' },
+                      { id: 'patchy', label: 'Patchy' },
+                      { id: 'lost', label: 'Lost' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${leg1Signal === opt.id ? 'active' : ''}`}
+                        onClick={() => setLeg1Signal(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="control-group">
+                  <div className="control-label">
+                    <span>Passenger Mobility Profile</span>
+                  </div>
+                  <div className="segmented">
+                    {[
+                      { id: 'standard', label: 'Standard' },
+                      { id: 'heavy_luggage', label: 'Heavy Bags' },
+                      { id: 'elderly_assisted', label: 'Elderly' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`seg-btn ${mobility === opt.id ? 'active' : ''}`}
+                        onClick={() => setMobility(opt.id as MobilityProfile)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="two-col" style={{ marginBottom: 14 }}>
+                  <div className="control-group" style={{ marginBottom: 0 }}>
+                    <div className="control-label">
+                      <label htmlFor="sim-arr-platform">Leg 1 Arrival PF</label>
+                    </div>
+                    <input
+                      id="sim-arr-platform"
+                      name="sim-arr-platform"
+                      type="text"
+                      className="mono"
+                      value={arrPlatform}
+                      onChange={(e) => setArrPlatform(e.target.value)}
+                    />
+                  </div>
+                  <div className="control-group" style={{ marginBottom: 0 }}>
+                    <div className="control-label">
+                      <label htmlFor="sim-dep-platform">Leg 2 Departure PF</label>
+                    </div>
+                    <input
+                      id="sim-dep-platform"
+                      name="sim-dep-platform"
+                      type="text"
+                      className="mono"
+                      value={depPlatform}
+                      onChange={(e) => setDepPlatform(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="btn btn-primary"
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => handleSimulate({ resetCooldown: false })}
+                    disabled={busy}
+                  >
+                    Apply &amp; Re-Evaluate
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => handleSimulate({ resetCooldown: true })}
+                    disabled={busy}
+                    title="Clear alert cooldown and re-evaluate"
+                  >
+                    Force Alert Check
+                  </button>
+                </div>
+
+                {/* Compact Hysteresis Gate Pill under Simulator */}
+                <div className="feed-item" style={{ marginTop: 14 }}>
+                  <div className="feed-top">
+                    <span className="muted-xs" style={{ fontWeight: 700 }}>
+                      HYSTERESIS GATE
+                    </span>
+                    <span className="signal-tag risk-WATCH" style={{ fontSize: '0.67rem' }}>
+                      {evalData.alert_decision.should_notify
+                        ? 'SNS DISPATCHED'
+                        : evalData.alert_decision.suppressed_by_hysteresis
+                          ? 'HELD BY HYSTERESIS'
+                          : 'NO ALERT NEEDED'}
+                    </span>
+                  </div>
+                  <div className="muted-xs">{evalData.alert_decision.reason}</div>
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'alerts' && (
+              <section className="panel">
+                <div className="panel-head" style={{ marginBottom: 12 }}>
+                  <h2 className="panel-title">
+                    <Bell size={15} />
+                    Hysteresis Gate &amp; Amazon SNS Log
+                  </h2>
+                </div>
+
+                <div className="feed-item" style={{ marginBottom: 12 }}>
+                  <div className="feed-top">
+                    <strong style={{ fontSize: '0.78rem' }}>Latest Alert Gate Decision</strong>
+                    <span className="signal-tag risk-WATCH" style={{ fontSize: '0.67rem' }}>
+                      {evalData.alert_decision.should_notify
+                        ? 'SNS DISPATCHED'
+                        : evalData.alert_decision.suppressed_by_hysteresis
+                          ? 'HELD BY HYSTERESIS'
+                          : 'NO ALERT NEEDED'}
+                    </span>
+                  </div>
+                  <div className="muted-xs">{evalData.alert_decision.reason}</div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                  <input
+                    id="sns-subscribe-email"
+                    name="sns-subscribe-email"
+                    type="email"
+                    placeholder="Subscribe email to SNS alerts..."
+                    value={subEmail}
+                    onChange={(e) => setSubEmail(e.target.value)}
+                  />
+                  <button className="btn" onClick={handleSubscribeEmail} disabled={busy || !subEmail.trim()}>
+                    Subscribe
+                  </button>
+                </div>
+
+                <div className="feed-list">
+                  {alerts.length === 0 ? (
+                    <div className="muted-xs">No SNS alerts published yet.</div>
+                  ) : (
+                    alerts.map((al) => (
+                      <div key={al.alert_id} className="feed-item">
+                        <div className="feed-top">
+                          <span className={`signal-tag risk-${al.risk_level}`} style={{ fontSize: '0.68rem' }}>
+                            {al.risk_level} · {Math.round(al.catch_probability * 100)}%
+                          </span>
+                          <span className="muted-xs mono">
+                            {new Date(al.created_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.81rem', fontWeight: 600, marginBottom: 2 }}>{al.headline}</div>
+                        <div className="muted-xs">{al.reason}</div>
                       </div>
-                      <div style={{ fontSize: '0.82rem', fontWeight: 600, marginBottom: 3 }}>{al.headline}</div>
-                      <div className="muted-xs">{al.reason}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
+                    ))
+                  )}
+                </div>
+              </section>
+            )}
 
-            {/* Live AWS Pipeline Inspector */}
-            {inspector && (
-              <section className="card">
-                <div className="card-header">
-                  <h3 className="card-title">
-                    <Database size={17} color="#38bdf8" />
-                    AWS Serverless Pipeline Inspector
-                  </h3>
-                  <span className="aws-pill">{inspector.storage_backend}</span>
+            {activeTab === 'aws' && inspector && (
+              <section className="panel">
+                <div className="panel-head" style={{ marginBottom: 12 }}>
+                  <h2 className="panel-title">
+                    <Layers size={15} />
+                    AWS Serverless Pipeline
+                  </h2>
+                  <span className="brand-env">{inspector.storage_backend}</span>
                 </div>
-                <div className="two-col" style={{ marginBottom: 10 }}>
-                  <div className="kpi-box">
-                    <div className="kpi-label">DynamoDB Records</div>
-                    <div className="muted-xs">
-                      Trips: <strong>{inspector.tables.FogModeTrips}</strong> · Telemetry:{' '}
-                      <strong>{inspector.tables.FogModeTelemetry}</strong> · Alerts:{' '}
-                      <strong>{inspector.tables.FogModeAlerts}</strong>
-                    </div>
+
+                <div className="metrics-strip" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: 12 }}>
+                  <div className="metric-cell">
+                    <div className="metric-label">DynamoDB Trips</div>
+                    <div className="metric-val">{inspector.tables.FogModeTrips}</div>
+                    <div className="metric-sub">Telemetry: {inspector.tables.FogModeTelemetry}</div>
                   </div>
-                  <div className="kpi-box">
-                    <div className="kpi-label">EventBridge &amp; Strands</div>
-                    <div className="muted-xs">
-                      Rule: <strong>{inspector.eventbridge.schedule_expression}</strong> · Strands SDK:{' '}
-                      <strong>{inspector.strands.sdk_installed ? 'Active' : 'Fallback'}</strong>
-                    </div>
+                  <div className="metric-cell" style={{ borderRight: 'none' }}>
+                    <div className="metric-label">Alerts Logged</div>
+                    <div className="metric-val">{inspector.tables.FogModeAlerts}</div>
+                    <div className="metric-sub">SNS Subs: {inspector.sns.subscribers.length}</div>
                   </div>
                 </div>
-                <div className="muted-xs">
-                  SNS Topic: <code>{inspector.sns.topic_arn}</code> · Subscribers:{' '}
-                  <strong>{inspector.sns.subscribers.length}</strong>
+
+                <div className="feed-list">
+                  <div className="feed-item">
+                    <div className="feed-top">
+                      <strong style={{ fontSize: '0.78rem' }}>Amazon EventBridge Schedule</strong>
+                      <span className="signal-tag risk-SAFE">{inspector.eventbridge.schedule_expression}</span>
+                    </div>
+                    <div className="muted-xs mono">{inspector.eventbridge.rule_name}</div>
+                  </div>
+                  <div className="feed-item">
+                    <div className="feed-top">
+                      <strong style={{ fontSize: '0.78rem' }}>AWS Strands Agents SDK</strong>
+                      <span className="signal-tag risk-SAFE">
+                        {inspector.strands.sdk_installed ? 'ACTIVE' : 'FALLBACK'}
+                      </span>
+                    </div>
+                    <div className="muted-xs mono">
+                      Tool: {inspector.strands.tool_name} ({inspector.strands.mode})
+                    </div>
+                  </div>
+                  <div className="feed-item">
+                    <div className="feed-top">
+                      <strong style={{ fontSize: '0.78rem' }}>Amazon SNS Topic</strong>
+                    </div>
+                    <div className="muted-xs mono" style={{ wordBreak: 'break-all' }}>
+                      {inspector.sns.topic_arn}
+                    </div>
+                  </div>
                 </div>
               </section>
             )}
@@ -988,9 +1088,9 @@ export default function App() {
       {showCreateModal && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <div className="card-header">
-              <h3 className="card-title">Monitor a New Multi-Leg Winter Trip</h3>
-              <button className="btn" onClick={() => setShowCreateModal(false)}>
+            <div className="panel-head">
+              <h3 className="panel-title">Monitor a New Multi-Leg Winter Trip</h3>
+              <button className="btn btn-subtle" onClick={() => setShowCreateModal(false)}>
                 Close
               </button>
             </div>
